@@ -1,0 +1,71 @@
+name: pin-scope
+
+# Reusable guard: fails a Renovate PR unless the only lines it changes in the
+# recipe are the version pin. Everything else -- human PRs, fork PRs, PRs that
+# don't touch the recipe -- passes straight through, so this is safe to add to
+# the required status checks of every repo that calls it.
+#
+# Never gate the job with `if:` at the caller or here: a required check that
+# skips stops reporting and blocks every future PR.
+
+on:
+  workflow_call:
+    inputs:
+      pin_file:
+        description: Recipe file that may only have its version pin changed.
+        required: false
+        type: string
+        default: snap/snapcraft.yaml
+
+permissions: {}
+
+jobs:
+  pin-scope:
+    name: pin-scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: A Renovate PR may only move the version pin
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PIN_FILE: ${{ inputs.pin_file }}
+        run: |
+          set -euo pipefail
+          echo "author=${PR_AUTHOR} head_repo=${PR_HEAD_REPO} file=${PIN_FILE}"
+
+          if [ "${PR_AUTHOR}" != "renovate[bot]" ] || [ "${PR_HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
+            echo "not a same-repo Renovate PR -- pin-scope does not apply"
+            exit 0
+          fi
+
+          changed=$(git diff --unified=0 "${BASE_SHA}" HEAD -- "${PIN_FILE}" | grep -E '^[+-][^+-]' || true)
+          if [ -z "${changed}" ]; then
+            echo "${PIN_FILE} untouched -- nothing to scope"
+            exit 0
+          fi
+
+          echo "changed lines in ${PIN_FILE}:"
+          printf '%s\n' "${changed}"
+
+          pin='^[+-][[:space:]]*[A-Za-z_]+="v?[0-9]+\.[0-9]+\.[0-9]+"$'
+          pin_only=$(printf '%s\n' "${changed}" | grep -cE "${pin}" || true)
+          total=$(printf '%s\n' "${changed}" | wc -l)
+
+          if [ "${total}" -ne 2 ] || [ "${pin_only}" -ne 2 ]; then
+            echo "::error::Renovate PR changes more than the version pin (${pin_only}/${total} lines are pin lines)"
+            exit 1
+          fi
+
+          old=$(printf '%s\n' "${changed}" | grep -E '^-' | sed -E 's/.*"([^"]+)"$/\1/')
+          new=$(printf '%s\n' "${changed}" | grep -E '^\+' | sed -E 's/.*"([^"]+)"$/\1/')
+          echo "pin moves ${old} -> ${new}"
+          [ "${old}" != "${new}" ] || { echo "::error::pin unchanged"; exit 1; }
+          echo "pin-scope OK"
